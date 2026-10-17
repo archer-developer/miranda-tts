@@ -1,6 +1,7 @@
 package gemini
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -25,6 +26,10 @@ func audioJSON(pcm ...[]byte) string {
 	}
 	return fmt.Sprintf(`{"candidates":[{"content":{"parts":[%s]}}]}`, strings.Join(parts, ","))
 }
+
+// loud returns n bytes of PCM whose every sample is far above pcmtrim's
+// silence threshold, so the client's tail trimming leaves it untouched.
+func loud(n int) []byte { return bytes.Repeat([]byte{0x7f}, n) }
 
 func newTestClient(t *testing.T, handler http.HandlerFunc, keys ...string) *Client {
 	t.Helper()
@@ -140,9 +145,9 @@ func TestSynthesizeStream_EmitsEachSSEEventAsItArrives(t *testing.T) {
 		assert.Equal(t, "/v1beta/models/test-tts:streamGenerateContent", r.URL.Path)
 		assert.Equal(t, "sse", r.URL.Query().Get("alt"))
 		w.Header().Set("Content-Type", "text/event-stream")
-		_, _ = fmt.Fprintf(w, "data: %s\n\n", audioJSON([]byte{1}))
+		_, _ = fmt.Fprintf(w, "data: %s\n\n", audioJSON([]byte{1, 2}))
 		w.(http.Flusher).Flush()
-		_, _ = fmt.Fprintf(w, "data: %s\n\n", audioJSON([]byte{2}))
+		_, _ = fmt.Fprintf(w, "data: %s\n\n", audioJSON([]byte{3, 4}))
 	})
 
 	var got [][]byte
@@ -152,11 +157,11 @@ func TestSynthesizeStream_EmitsEachSSEEventAsItArrives(t *testing.T) {
 	})
 
 	require.NoError(t, err)
-	assert.Equal(t, [][]byte{{1}, {2}}, got)
+	assert.Equal(t, [][]byte{{1, 2}, {3, 4}}, got)
 }
 
 func TestSynthesizeStream_FallsBackToBufferedAndRechunks(t *testing.T) {
-	big := make([]byte, fallbackFrameBytes*2+10)
+	big := loud(fallbackFrameBytes*2 + 10)
 	streamCalls := 0
 	c := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
 		if strings.Contains(r.URL.Path, "streamGenerateContent") {
@@ -180,7 +185,7 @@ func TestSynthesizeStream_EmitErrorAbortsWithoutRotating(t *testing.T) {
 	calls := 0
 	c := newTestClient(t, func(w http.ResponseWriter, _ *http.Request) {
 		calls++
-		_, _ = fmt.Fprintf(w, "data: %s\n\n", audioJSON([]byte{1}))
+		_, _ = fmt.Fprintf(w, "data: %s\n\n", audioJSON(loud(2)))
 	}, "k1", "k2")
 
 	err := c.SynthesizeStream(context.Background(), "x", "", func([]byte) error { return fmt.Errorf("client gone") })
@@ -222,7 +227,7 @@ func (w *lockedWriter) Write(p []byte) (int, error) {
 
 func TestLogging_BufferedRequestLogsModelVoiceAndTiming(t *testing.T) {
 	c := newTestClient(t, func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = io.WriteString(w, audioJSON(make([]byte, 48000))) // 1 s
+		_, _ = io.WriteString(w, audioJSON(loud(48000))) // 1 s
 	})
 	lines := capture(t, c)
 
@@ -264,7 +269,7 @@ func TestLogging_FailureIsLoggedAtErrorLevelWithModelAndVoice(t *testing.T) {
 
 func TestLogging_StreamLogsFirstAudioTime(t *testing.T) {
 	c := newTestClient(t, func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = fmt.Fprintf(w, "data: %s\n\n", audioJSON(make([]byte, 4800)))
+		_, _ = fmt.Fprintf(w, "data: %s\n\n", audioJSON(loud(4800)))
 	})
 	lines := capture(t, c)
 
@@ -283,7 +288,7 @@ func TestLogging_StreamFallbackLogsOneSummaryNotTwo(t *testing.T) {
 			http.Error(w, "unsupported", http.StatusBadRequest)
 			return
 		}
-		_, _ = io.WriteString(w, audioJSON(make([]byte, 4800)))
+		_, _ = io.WriteString(w, audioJSON(loud(4800)))
 	})
 	lines := capture(t, c)
 
@@ -293,4 +298,29 @@ func TestLogging_StreamFallbackLogsOneSummaryNotTwo(t *testing.T) {
 	require.Len(t, got, 1)
 	assert.Contains(t, got[0], "mode=stream-fallback")
 	assert.NotEmpty(t, lines("streaming not usable"))
+}
+
+func TestSynthesize_TrimsQuietTrailingNoise(t *testing.T) {
+	speech := loud(4800)                                 // 100 ms
+	noise := bytes.Repeat([]byte{40, 0}, 24000*300/1000) // 300 ms at sample value 40
+	c := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		if strings.Contains(r.URL.Path, "streamGenerateContent") {
+			_, _ = fmt.Fprintf(w, "data: %s\n\n", audioJSON(speech))
+			_, _ = fmt.Fprintf(w, "data: %s\n\n", audioJSON(noise))
+			return
+		}
+		_, _ = io.WriteString(w, audioJSON(speech, noise))
+	})
+
+	pcm, err := c.SynthesizeOnce(context.Background(), "x", "")
+	require.NoError(t, err)
+	assert.Less(t, len(pcm), len(speech)+len(noise)/2, "buffered: most of the tail is cut")
+	assert.Equal(t, speech, pcm[:len(speech)])
+
+	var streamed []byte
+	require.NoError(t, c.SynthesizeStream(context.Background(), "x", "", func(p []byte) error {
+		streamed = append(streamed, p...)
+		return nil
+	}))
+	assert.Equal(t, pcm, streamed, "streaming trims exactly like buffered")
 }

@@ -24,6 +24,7 @@ import (
 	"github.com/archer-developer/miranda-llm/keyrotation"
 
 	"github.com/archer-developer/miranda-tts/internal/audiocache"
+	"github.com/archer-developer/miranda-tts/internal/pcmtrim"
 )
 
 // baseURL is a var so tests can point the client at an httptest.Server.
@@ -127,14 +128,18 @@ func (c *Client) Model() string { return c.cfg.Model }
 // DefaultVoice returns the configured default voice.
 func (c *Client) DefaultVoice() string { return c.cfg.Voice }
 
-// SynthesizeOnce returns the complete raw PCM for text. An empty voice means
-// the configured default. Every call logs one summary line (see logRequest).
+// SynthesizeOnce returns the complete raw PCM for text, with Gemini's quiet
+// trailing noise trimmed off (see pcmtrim). An empty voice means the
+// configured default. Every call logs one summary line (see logRequest).
 func (c *Client) SynthesizeOnce(ctx context.Context, text, voice string) ([]byte, error) {
 	if voice == "" {
 		voice = c.cfg.Voice
 	}
 	start := time.Now()
 	pcm, err := c.synthesizeOnce(ctx, text, voice)
+	if err == nil {
+		pcm = pcmtrim.Tail(pcm)
+	}
 	c.logRequest(requestSummary{mode: "buffered", text: text, voice: voice, start: start, pcmBytes: len(pcm), err: err})
 	return pcm, err
 }
@@ -158,8 +163,10 @@ func (c *Client) synthesizeOnce(ctx context.Context, text, voice string) ([]byte
 // SynthesizeStream calls emit with PCM pieces as they arrive. If the model
 // does not support streaming (or returns nothing streamable), it falls back
 // to one buffered request re-chunked into frames, so callers always get the
-// same callback contract. emit returning an error aborts synthesis. Every
-// call logs one summary line (see logRequest).
+// same callback contract. emit returning an error aborts synthesis. Gemini's
+// quiet trailing noise is trimmed off the end of the stream (see pcmtrim);
+// speech itself is never held back. Every call logs one summary line (see
+// logRequest).
 func (c *Client) SynthesizeStream(ctx context.Context, text, voice string, emit func(pcm []byte) error) error {
 	if voice == "" {
 		voice = c.cfg.Voice
@@ -167,15 +174,23 @@ func (c *Client) SynthesizeStream(ctx context.Context, text, voice string, emit 
 	start := time.Now()
 	sum := requestSummary{text: text, voice: voice, start: start}
 	counting := func(p []byte) error {
+		if len(p) == 0 {
+			return nil
+		}
 		if sum.pcmBytes == 0 {
 			sum.firstAudio = time.Since(start)
 		}
 		sum.pcmBytes += len(p)
 		return emit(p)
 	}
+	var trim pcmtrim.Trimmer
+	trimming := func(p []byte) error { return counting(trim.Write(p)) }
 
 	var err error
-	sum.mode, err = c.synthesizeStream(ctx, text, voice, counting)
+	sum.mode, err = c.synthesizeStream(ctx, text, voice, trimming)
+	if err == nil {
+		err = counting(trim.Flush())
+	}
 	sum.err = err
 	c.logRequest(sum)
 	return err

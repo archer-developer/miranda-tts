@@ -126,6 +126,9 @@ Home Assistant (Assist pipeline)               Miranda orchestrator (MCP client)
   Keys rotate via `miranda-llm/keyrotation` with a ban list shared across
   calls; rotation only happens before the first audio byte of a stream.
   Audio is always 24 kHz / 16-bit / mono (`internal/audiocache` constants).
+  Both entry points cut Gemini's ~250–300 ms quiet trailing noise
+  (`internal/pcmtrim`), which the Yandex Station otherwise boosts into an
+  audible hiss; streaming holds back only quiet runs, never speech.
 - **`internal/audiocache`** — content-addressed (`sha256(model|voice|text)`),
   permanent, no eviction (a hit skips a quota-limited API call).
 
