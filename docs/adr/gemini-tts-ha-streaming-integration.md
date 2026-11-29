@@ -463,9 +463,17 @@ plan above:
   ends with `audio-stop` + `synthesize-stopped`. A bare `synthesize` (HA's
   non-streaming path) is served one-shot and ends on `audio-stop`. Errors are
   sent as Wyoming `error` events, which HA raises as TTS errors.
-- **`supports_synthesize_streaming` is advertised as false.** Miranda's
-  conversation entity returns a complete reply, so there is nothing to gain
-  from streaming *text* in; only audio streams out.
+- **`supports_synthesize_streaming` is advertised as true** (originally
+  false — a bug). The flag looked like it only meant "accepts text in
+  chunks", but HA's wyoming entity returns it from
+  `async_supports_streaming_input()`, and `tts/__init__.py`'s
+  `_async_generate_tts_audio` takes the streaming path
+  (`async_stream_tts_audio`, audio forwarded as it arrives) only when that is
+  true. With false, HA calls `async_get_tts_audio`, which collects every
+  `audio-chunk` into one WAV until `audio-stop`, so playback began only after
+  the whole reply was synthesized (36 s for a 3.5k-char reply, while Gemini's
+  first audio arrived after 0.7 s). Text is still accumulated until
+  `synthesize-stop`, since Miranda's reply arrives complete anyway.
 - **No `sample_rate_hz` setting.** Gemini always returns 24 kHz / 16-bit /
   mono PCM, so it is a constant (`internal/audiocache`); a config value could
   only produce mislabelled audio.

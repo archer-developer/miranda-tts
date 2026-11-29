@@ -54,8 +54,14 @@ type TTSProgram struct {
 	Installed   bool        `json:"installed"`
 	Version     string      `json:"version,omitempty"`
 	Voices      []TTSVoice  `json:"voices"`
-	// SupportsSynthesizeStreaming is false: text is accumulated until
-	// synthesize-stop, then audio streams out as Gemini produces it.
+	// SupportsSynthesizeStreaming must be true for audio to stream at all:
+	// Home Assistant's wyoming entity reports this flag as
+	// async_supports_streaming_input(), and the tts core only takes its
+	// streaming path (async_stream_tts_audio, audio forwarded as it arrives)
+	// when it is set. With false, HA uses async_get_tts_audio, which buffers
+	// every audio-chunk until audio-stop before playback can begin — a long
+	// reply then stays silent for the whole synthesis. The text itself is
+	// still accumulated until synthesize-stop (see Session).
 	SupportsSynthesizeStreaming bool `json:"supports_synthesize_streaming"`
 }
 

@@ -16,7 +16,8 @@ var attribution = Attribution{Name: "Google", URL: "https://ai.google.dev"}
 
 // Session handles one Wyoming client connection.
 //
-// Home Assistant's streaming TTS path always sends
+// Home Assistant's streaming TTS path (taken only because describe
+// advertises supports_synthesize_streaming) always sends
 // synthesize-start, synthesize-chunk*, synthesize (the whole text again, for
 // backwards compatibility), synthesize-stop, and only stops reading audio on
 // "synthesize-stopped" — so that handshake is implemented in full. A bare
@@ -107,6 +108,8 @@ func (s *Session) handleDescribe() error {
 		Description: "Gemini text-to-speech",
 		Attribution: attribution,
 		Installed:   true,
+		// Required for HA to stream audio — see the field's doc comment.
+		SupportsSynthesizeStreaming: true,
 		Voices: []TTSVoice{{
 			Name:        s.service.Voice,
 			Description: fmt.Sprintf("%s (%s)", s.service.Voice, s.service.Model),

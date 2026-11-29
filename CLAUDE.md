@@ -92,7 +92,9 @@ Home Assistant (Assist pipeline)               Miranda orchestrator (MCP client)
 - **Wyoming surface** — what makes this the Assist pipeline's TTS engine.
   Home Assistant's *built-in* `wyoming` integration (no custom Python
   component) connects to `wyoming_addr`, reads `describe` → `info`, and
-  creates a `tts.*` entity. For every utterance HA's streaming path sends
+  creates a `tts.*` entity. For every utterance HA's streaming path (used only because `describe`
+  advertises `supports_synthesize_streaming: true` — without it HA buffers
+  the whole clip before playback) sends
   `synthesize-start`, `synthesize-chunk`*, `synthesize` (duplicate of the
   whole text — ignored once a stream started), `synthesize-stop`, and
   **stops reading only on `synthesize-stopped`**, not on `audio-stop`.
@@ -272,8 +274,12 @@ MIRANDA_DEPLOY_HOST=user@host ./scripts/deploy.sh
   server, exactly as it does for `miranda-stt`.
 - **Multi-user data / encryption at rest** — this service stores no
   per-user data; cached clips are keyed by content only.
-- **Text-streaming input** (`supports_synthesize_streaming`) — Miranda's
-  conversation entity returns a complete reply, so text is accumulated until
-  `synthesize-stop`; only the *audio* streams.
+- **Incremental synthesis of streamed text** — Miranda's conversation
+  entity returns a complete reply, so text is accumulated until
+  `synthesize-stop`; only the *audio* streams. `supports_synthesize_streaming`
+  is nevertheless advertised as **true**: HA's tts core takes its streaming
+  (audio-as-it-arrives) path only when that flag is set, and otherwise
+  buffers the entire clip before playback (observed: ~36 s of silence for a
+  3.5k-char reply).
 - **MP3 output** — clips are WAV; add an encoder only if the Yandex Station
   turns out not to play WAV over URL.

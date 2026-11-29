@@ -78,6 +78,8 @@ func TestDescribe_AdvertisesConfiguredVoiceAndLanguages(t *testing.T) {
 	require.Len(t, info.TTS, 1)
 	prog := info.TTS[0]
 	assert.True(t, prog.Installed)
+	// Without it HA buffers the whole clip before playback.
+	assert.True(t, prog.SupportsSynthesizeStreaming)
 	require.Len(t, prog.Voices, 1)
 	assert.Equal(t, "Kore", prog.Voices[0].Name)
 	assert.Equal(t, []string{"ru", "en"}, prog.Voices[0].Languages)
